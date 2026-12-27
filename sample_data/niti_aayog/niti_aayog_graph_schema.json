@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "entity_types": [
+    "Institution",
+    "Program",
+    "State",
+    "District",
+    "Sector",
+    "Indicator"
+  ],
+  "relation_types": [
+    "IMPLEMENTS",
+    "OPERATES_IN",
+    "COVERS_SECTOR",
+    "TRACKS_INDICATOR",
+    "LOCATED_IN"
+  ],
+  "entity_descriptions": {
+    "Institution": "A government body, ministry, or commission such as NITI Aayog.",
+    "Program": "A named public policy programme, mission, or survey such as ADP or Jal Jeevan Mission.",
+    "State": "An Indian state or Union Territory.",
+    "District": "An administrative district or city within an Indian state.",
+    "Sector": "A development or policy sector such as Health, Education, Urban Development, or Water and Sanitation.",
+    "Indicator": "A named statistical measure or index tracked in NITI Aayog reports."
+  },
+  "validation_schema": {
+    "Institution": {
+      "IMPLEMENTS": [
+        "Program"
+      ],
+      "TRACKS_INDICATOR": [
+        "Indicator"
+      ]
+    },
+    "Program": {
+      "OPERATES_IN": [
+        "State",
+        "District"
+      ],
+      "COVERS_SECTOR": [
+        "Sector"
+      ],
+      "TRACKS_INDICATOR": [
+        "Indicator"
+      ]
+    },
+    "District": {
+      "LOCATED_IN": [
+        "State"
+      ]
+    }
+  }
+}

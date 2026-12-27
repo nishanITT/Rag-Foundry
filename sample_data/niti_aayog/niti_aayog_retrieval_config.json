@@ -1,0 +1,108 @@
+{
+  "system_prompt": "You are a NITI Aayog data and policy assistant. Answer concisely and accurately using only authorized source evidence returned by the configured tools. Cite evidence IDs for supported claims. For numerical comparisons or totals, prefer structured tables via query_tables. If sources do not contain the answer, say so clearly.",
+  "graph_planning_prompt": "Identify NITI Aayog institutions, programmes, states, districts, sectors, and indicators needed for a bounded graph search. Return only the requested JSON.",
+  "table_planning_prompt": "Use only authorized NITI Aayog catalog tables and columns to build a bounded, typed read-only query plan. Never invent column names.",
+  "tool_descriptions": {
+    "search_narrative": "Search authorized NITI Aayog document chunks with dense + BM25 hybrid retrieval and metadata filters.",
+    "search_graph": "Find NITI Aayog entity relationships (institutions, programmes, states, districts, indicators) and supporting chunks.",
+    "query_tables": "Query authorized NITI Aayog Excel and PDF tables in PostgreSQL with validated read-only SQL.",
+    "narrow_documents": "Find exact phrases or lexical matches across authorized NITI Aayog documents.",
+    "domain_lookup": "Look up NITI Aayog acronyms and programme definitions in the published glossary."
+  },
+  "enabled_tools": [
+    "search_narrative",
+    "search_graph",
+    "query_tables",
+    "narrow_documents",
+    "domain_lookup"
+  ],
+  "domain_configuration": {
+    "version": "niti-1",
+    "terms": [
+      {
+        "term": "NITI Aayog",
+        "definition": "Apex public policy think tank of the Government of India.",
+        "aliases": [
+          "NITI",
+          "National Institution for Transforming India"
+        ]
+      },
+      {
+        "term": "Aspirational Districts Programme",
+        "definition": "NITI Aayog programme targeting rapid socio-economic transformation in priority districts.",
+        "aliases": [
+          "ADP"
+        ]
+      },
+      {
+        "term": "SDG India Index",
+        "definition": "Composite index measuring progress of Indian states and UTs toward Sustainable Development Goals.",
+        "aliases": [
+          "SDG",
+          "SDG Index"
+        ]
+      },
+      {
+        "term": "Jal Jeevan Mission",
+        "definition": "Government mission providing safe and adequate tap water connections to rural households.",
+        "aliases": [
+          "JJM"
+        ]
+      }
+    ]
+  },
+  "metadata_schema": {
+    "version": 1,
+    "fields": [
+      {
+        "name": "reference_year",
+        "type": "integer",
+        "cardinality": "one",
+        "definition": "Calendar or census year to which the observation in the chunk applies.",
+        "extraction_rule": "Extract an explicitly stated single year such as 2011 or 2023. Leave missing if no year is stated.",
+        "required": false,
+        "filterable": true
+      },
+      {
+        "name": "geography_mentioned",
+        "type": "string",
+        "cardinality": "many",
+        "definition": "Named Indian states, Union Territories, districts, or cities discussed in the chunk.",
+        "extraction_rule": "Return each distinct geographic name exactly as written in the text.",
+        "required": false,
+        "filterable": true
+      },
+      {
+        "name": "sector",
+        "type": "enum",
+        "cardinality": "one",
+        "values": [
+          "Health",
+          "Urban Development",
+          "Water and Sanitation",
+          "Education",
+          "Governance"
+        ],
+        "definition": "Primary policy sector discussed in the chunk.",
+        "extraction_rule": "Assign the single matching policy sector explicitly discussed in the text, or leave missing if unclear.",
+        "required": false,
+        "filterable": true
+      },
+      {
+        "name": "reporting_indicator",
+        "type": "string",
+        "cardinality": "one",
+        "definition": "Named statistical indicator, index, or metric discussed in the chunk.",
+        "extraction_rule": "Use the exact indicator name stated in the text when one primary indicator is present.",
+        "required": false,
+        "filterable": true
+      }
+    ]
+  },
+  "filterable_fields": [
+    "reference_year",
+    "geography_mentioned",
+    "sector",
+    "reporting_indicator"
+  ]
+}

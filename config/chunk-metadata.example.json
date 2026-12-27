@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "fields": [
+    {
+      "name": "reference_year",
+      "type": "integer",
+      "cardinality": "one",
+      "definition": "Calendar year to which the observation reported in the chunk applies.",
+      "extraction_rule": "Use an explicitly labeled single year for the observation. Leave it missing if the only available date is the publication date, or if the observation spans multiple years.",
+      "required": false,
+      "filterable": true
+    },
+    {
+      "name": "geography_mentioned",
+      "type": "string",
+      "cardinality": "many",
+      "definition": "Named geographic areas explicitly associated with the observations discussed in the chunk.",
+      "extraction_rule": "Return each distinct name as written. Exclude organizations, publisher addresses, and geographies mentioned only in bibliographic references.",
+      "required": false,
+      "filterable": true
+    },
+    {
+      "name": "reporting_indicator",
+      "type": "string",
+      "cardinality": "one",
+      "definition": "Named measure whose value or trend is discussed in the chunk.",
+      "extraction_rule": "Use the exact phrase when one measure is unambiguously named. Mark multiple equally supported measures as ambiguous.",
+      "required": true,
+      "filterable": true
+    }
+  ]
+}
