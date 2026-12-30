@@ -15,6 +15,25 @@ class PostgresLocalUserStore:
     def __init__(self, connection_factory: Callable[[], Any]):
         self._connection_factory = connection_factory
 
+    def reserve_login_attempt(self, client_hash: str, limit: int, window_seconds: int) -> bool:
+        """Atomically share the login budget between backend processes."""
+        with self._connection_factory() as connection, connection.transaction(), connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM local_login_attempts WHERE window_start < clock_timestamp() - %s * interval '1 second'",
+                (window_seconds,),
+            )
+            cursor.execute(
+                "INSERT INTO local_login_attempts (client_hash, attempts) VALUES (%s, 1) "
+                "ON CONFLICT (client_hash) DO UPDATE SET attempts = local_login_attempts.attempts + 1 "
+                "WHERE local_login_attempts.attempts < %s RETURNING attempts",
+                (client_hash, limit),
+            )
+            return cursor.fetchone() is not None
+
+    def clear_login_attempts(self, client_hash: str) -> None:
+        with self._connection_factory() as connection, connection.transaction(), connection.cursor() as cursor:
+            cursor.execute("DELETE FROM local_login_attempts WHERE client_hash = %s", (client_hash,))
+
     def seed(self, users: list[Any]) -> None:
         with self._connection_factory() as connection:
             with connection.transaction(), connection.cursor() as cursor:

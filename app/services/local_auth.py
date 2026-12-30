@@ -7,6 +7,7 @@ import hmac
 import json
 import secrets
 import time
+from threading import Lock
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
@@ -17,6 +18,8 @@ ROLES = frozenset({"Platform Manager", "Admin", "End User"})
 ROLE_PRIORITY = ("Admin", "Platform Manager", "End User")
 PASSWORD_ITERATIONS = 310_000
 SESSION_TTL_SECONDS = 28_800
+LOGIN_ATTEMPT_LIMIT = 8
+LOGIN_WINDOW_SECONDS = 60
 
 
 def _primary_role(roles: Iterable[str]) -> str:
@@ -114,6 +117,7 @@ class LocalAuthenticator:
         self._user_store: Any | None = None
         self._dummy_password_hash = hash_password(secrets.token_urlsafe(32))
         self._failed_logins: dict[str, tuple[int, int]] = {}
+        self._login_lock = Lock()
         self._users: dict[str, _ConfiguredUser] = {}
         allowed_keys = {
             frozenset({"password_hash", "role"}),
@@ -202,18 +206,29 @@ class LocalAuthenticator:
 
     def sign_in(self, user_id: str, password: str, client_id: str = "local") -> tuple[str, LocalPrincipal] | None:
         now = int(time.time())
-        attempts, window_start = self._failed_logins.get(client_id, (0, now))
-        if now - window_start >= 60:
-            attempts, window_start = 0, now
-        if attempts >= 8:
+        client_hash = hashlib.sha256(client_id.encode("utf-8")).hexdigest()
+        if self._user_store is not None:
+            permitted = self._user_store.reserve_login_attempt(client_hash, LOGIN_ATTEMPT_LIMIT, LOGIN_WINDOW_SECONDS)
+        else:
+            with self._login_lock:
+                self._failed_logins = {key: value for key, value in self._failed_logins.items()
+                                       if now - value[1] < LOGIN_WINDOW_SECONDS}
+                attempts, window_start = self._failed_logins.get(client_hash, (0, now))
+                permitted = attempts < LOGIN_ATTEMPT_LIMIT
+                if permitted:
+                    self._failed_logins[client_hash] = (attempts + 1, window_start)
+        if not permitted:
             raise HTTPException(status_code=429, detail="Too many sign-in attempts; try again later")
         key = user_id.casefold()
         record = self._lookup(key)
         matches = _password_matches(password, record.password_hash if record is not None else self._dummy_password_hash)
         if record is None or not matches:
-            self._failed_logins[client_id] = (attempts + 1, window_start)
             return None
-        self._failed_logins.pop(client_id, None)
+        if self._user_store is not None:
+            self._user_store.clear_login_attempts(client_hash)
+        else:
+            with self._login_lock:
+                self._failed_logins.pop(client_hash, None)
         token, expires_at = self._issue(
             record.user_id, record.role, record.data_scopes, record.roles
         )
