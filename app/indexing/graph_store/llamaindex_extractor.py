@@ -77,8 +77,5 @@ def extract_facts(extractor: Any, schema_data: dict[str, Any], chunks: list[Narr
             if relation_type is None or source is None or target is None:
                 continue
             fact = GraphFact(source, relation_type, target, dict(relation.properties), chunk_id, chunk.text)
-            try:
-                facts.append(validate_fact(fact, schema, chunk.text))
-            except ValueError:
-                continue
+            facts.append(validate_fact(fact, schema, chunk.text))
     return facts

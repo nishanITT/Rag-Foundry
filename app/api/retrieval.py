@@ -47,7 +47,8 @@ RetrievalContextResolver = Callable[..., tuple[RequestScope, PublishedRetrievalC
 
 def attach_retrieval_route(app: FastAPI, runtime: RetrievalRuntime,
                            resolve_context: RetrievalContextResolver,
-                           conversation_connection_factory: Callable[[], Any] | None = None) -> None:
+                           conversation_connection_factory: Callable[[], Any] | None = None,
+                           upload_directory: Path = Path("./uploads")) -> None:
     """Mount a route whose host resolver supplies authorization and publication state."""
 
     def resolve_authorized_context(
@@ -83,8 +84,9 @@ def attach_retrieval_route(app: FastAPI, runtime: RetrievalRuntime,
                 return conversation_store.recent_history_messages(
                     conn, conversation_id=request.conversation_id, limit=6
                 )
-        except Exception:
-            return []
+        except Exception as error:
+            logger.exception("Unable to load retrieval conversation history")
+            raise HTTPException(status_code=503, detail="Conversation history is unavailable") from error
 
     def save_turn(
         request: RetrievalQuestion,
@@ -305,19 +307,20 @@ def attach_retrieval_route(app: FastAPI, runtime: RetrievalRuntime,
         pg_factory = getattr(runtime, "_postgres_connection_factory", None)
         if pg_factory is None:
             raise HTTPException(status_code=503, detail="Document store is unavailable")
+        document_scopes = sorted({rev.data_scope for rev in scope.revisions if rev.document_id == document_id})
         with pg_factory() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT source_path, original_filename FROM ingestion_jobs "
-                    "WHERE collection_id = %s AND document_id::text = %s AND status = 'published' "
+                    "WHERE collection_id = %s AND document_id::text = %s AND data_scope = ANY(%s) AND status = 'published' "
                     "ORDER BY updated_at DESC LIMIT 1",
-                    (collection_id, document_id),
+                    (collection_id, document_id, document_scopes),
                 )
                 row = cur.fetchone()
         if not row or not row[0]:
             raise HTTPException(status_code=404, detail="Document file not found")
         file_path = Path(row[0]).resolve()
-        uploads_root = Path("uploads").resolve()
+        uploads_root = Path(upload_directory).resolve()
         try:
             file_path.relative_to(uploads_root)
         except ValueError as error:

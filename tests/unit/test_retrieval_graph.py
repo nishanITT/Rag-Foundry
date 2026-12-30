@@ -12,12 +12,16 @@ class Session:
         return None
 
     def run(self, query, **parameters):
-        assert parameters["collection_id"] == "collection"
-        assert parameters["document_id"] == "document"
-        assert parameters["revision_id"] == "active-revision"
+        assert parameters["revision_scopes"] == [{
+            "collection_id": "collection", "document_id": "document",
+            "revision_id": "active-revision", "data_scope": "shared",
+        }]
+        assert "UNWIND $revision_scopes" in query
         assert "type(relation)" in query
         assert "[facts*1..2]" in query
         return SimpleNamespace(data=lambda: [{
+            "collection_id": "collection", "document_id": "document",
+            "revision_id": "active-revision", "data_scope": "shared",
             "chunk_id": "chunk-id", "evidence": "printer installed",
             "source_type": "Customer", "source_name": "Example",
             "relation_type": "USES", "target_type": "Printer", "target_name": "Model X",

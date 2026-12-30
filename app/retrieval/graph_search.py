@@ -17,32 +17,44 @@ def search_graph(driver: Any, database: str, qdrant: Any, qdrant_collection: str
     if (limit <= 0 or not 1 <= depth <= 3 or not query_terms
             or any(not term.strip() for term in query_terms)):
         raise ValueError("Graph search requires terms, a supported depth and a positive limit")
+    revisions = {
+        (revision.collection_id, revision.document_id, revision.revision_id, revision.data_scope): revision
+        for revision in scope.revisions
+    }
     facts: list[tuple[Any, dict[str, Any]]] = []
-    with driver.session(database=database) as session:
-        for revision in scope.revisions:
+    if revisions:
+        revision_params = [
+            {"collection_id": item.collection_id, "document_id": item.document_id,
+             "revision_id": item.revision_id, "data_scope": item.data_scope}
+            for item in revisions.values()
+        ]
+        with driver.session(database=database) as session:
             records = session.run(
+                "UNWIND $revision_scopes AS revision "
                 "MATCH (start:IngestionEntity) "
-                "WHERE start.collection_id = $collection_id "
+                "WHERE start.collection_id = revision.collection_id "
                 "AND any(term IN $terms WHERE toLower(start.name) CONTAINS toLower(term) "
                 "OR toLower(term) CONTAINS toLower(start.name)) "
-                "WITH DISTINCT start LIMIT $entity_limit "
+                "WITH revision, collect(DISTINCT start)[0..$entity_limit] AS starts "
+                "UNWIND starts AS start "
                 f"MATCH path = (start)-[facts*1..{depth}]-(neighbor:IngestionEntity) "
-                "WHERE all(fact IN facts WHERE fact.collection_id = $collection_id "
-                "AND fact.document_id = $document_id AND fact.revision_id = $revision_id "
-                "AND coalesce(fact.data_scope, 'shared') = $data_scope) "
+                "WHERE all(fact IN facts WHERE fact.collection_id = revision.collection_id "
+                "AND fact.document_id = revision.document_id AND fact.revision_id = revision.revision_id "
+                "AND coalesce(fact.data_scope, 'shared') = revision.data_scope) "
                 "UNWIND facts AS relation "
-                "RETURN DISTINCT relation.chunk_id AS chunk_id, relation.evidence AS evidence, "
+                "RETURN DISTINCT revision.collection_id AS collection_id, revision.document_id AS document_id, "
+                "revision.revision_id AS revision_id, revision.data_scope AS data_scope, "
+                "relation.chunk_id AS chunk_id, relation.evidence AS evidence, "
                 "startNode(relation).entity_type AS source_type, startNode(relation).name AS source_name, "
                 "type(relation) AS relation_type, endNode(relation).entity_type AS target_type, "
                 "endNode(relation).name AS target_name "
                 "ORDER BY chunk_id LIMIT $limit",
-                collection_id=revision.collection_id, document_id=revision.document_id,
-                revision_id=revision.revision_id, data_scope=revision.data_scope,
-                terms=list(query_terms), entity_limit=20, limit=limit,
+                revision_scopes=revision_params, terms=list(query_terms), entity_limit=20, limit=limit,
             ).data()
-            facts.extend((revision, record) for record in records[:limit - len(facts)])
-            if len(facts) >= limit:
-                break
+        facts = [
+            (revisions[(record["collection_id"], record["document_id"], record["revision_id"], record["data_scope"])], record)
+            for record in records
+        ]
     chunk_ids = list(dict.fromkeys(str(record["chunk_id"]) for _, record in facts))
     chunks = {str(point.id): point for point in qdrant.retrieve(
         collection_name=qdrant_collection, ids=chunk_ids, with_payload=True, with_vectors=False,
