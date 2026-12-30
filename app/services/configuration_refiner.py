@@ -66,7 +66,7 @@ def collect_workspace_context(connection: Any, collection_id: str, *, data_scope
 
         try:
             cursor.execute(
-                "SELECT schema_data FROM workspace_graph_schemas WHERE collection_id = %s",
+                "SELECT graph_schema FROM workspace_graph_schemas WHERE collection_id = %s",
                 (collection_id,),
             )
             row = cursor.fetchone()

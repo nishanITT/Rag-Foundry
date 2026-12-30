@@ -61,6 +61,20 @@ def test_health_route_identifies_rag_foundry_without_auth(tmp_path):
     assert response.json() == {"status": "ok", "service": "rag-foundry"}
 
 
+def test_shared_only_reader_cannot_list_or_open_confidential_jobs(tmp_path):
+    client, repository = build_client(tmp_path, allowed_scopes=lambda _auth: ("shared",))
+    repository.job["data_scope"] = "confidential"
+    repository.job["original_filename"] = "private.pdf"
+    repository.list_jobs = lambda _collection: [repository.job, {"data_scope": "shared", "original_filename": "public.pdf"}]
+    headers = {"Authorization": "Bearer test"}
+    response = client.get("/collections/policy/ingestion-jobs", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["jobs"] == [{"data_scope": "shared", "original_filename": "public.pdf"}]
+    path = f"/collections/policy/ingestion-jobs/{repository.job['job_id']}"
+    assert client.get(path, headers=headers).status_code == 404
+    assert client.get(path + "/catalog", headers=headers).status_code == 404
+
+
 def test_upload_is_scoped_streamed_and_credentials_are_not_saved(tmp_path):
     client, repository = build_client(tmp_path)
     response = client.post(
