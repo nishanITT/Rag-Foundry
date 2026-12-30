@@ -47,6 +47,18 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(client._client["base_url"],
                          "https://generativelanguage.googleapis.com/v1beta/openai/")
 
+    def test_cloud_provider_endpoint_can_be_configured(self):
+        for provider, key_name, url_name in (
+            ("groq", "GROQ_API_KEY", "GROQ_BASE_URL"),
+            ("gemini", "GEMINI_API_KEY", "GEMINI_BASE_URL"),
+        ):
+            with self.subTest(provider=provider):
+                settings = Settings.load(environ={
+                    "EXTRACTION_PROVIDER": provider, "EXTRACTION_MODEL": "model",
+                    key_name: "test-key", url_name: "https://example.test/v1",
+                })
+                self.assertEqual(extraction_client(settings, dict)._client["base_url"], "https://example.test/v1")
+
     def test_local_extraction_uses_configured_compatible_endpoint_without_provider_key(self):
         settings = Settings.load(environ={
             "EXTRACTION_PROVIDER": "local", "EXTRACTION_MODEL": "rag-foundry-local",
