@@ -1,6 +1,7 @@
 """Host-authorized draft and publication routes for retrieval configuration."""
 
 from datetime import datetime
+import logging
 from typing import Any, Callable, Literal
 
 from fastapi import FastAPI, Header, HTTPException
@@ -9,6 +10,8 @@ from pydantic import BaseModel, ConfigDict
 from app.indexing.json.chunk_metadata import validate_metadata_schema
 from app.retrieval.domain_knowledge import validate_domain_knowledge
 from app.services import retrieval_configuration_store as store
+
+logger = logging.getLogger(__name__)
 
 ConfigurationAction = Literal["read", "save", "publish"]
 ConfigurationAuthorizer = Callable[[str | None, str, ConfigurationAction], bool]
@@ -70,7 +73,7 @@ def attach_retrieval_configuration_routes(
     *,
     connection_factory: ConnectionFactory,
     authorize_configuration: ConfigurationAuthorizer,
-    refine_configuration: Callable[[Any, str, dict[str, Any], str | None], dict[str, Any]] | None = None,
+    refine_configuration: Callable[[Any, str, dict[str, Any], str | None, str | None], dict[str, Any]] | None = None,
 ) -> None:
     """Mount routes only when the host supplies role-aware authorization."""
 
@@ -124,7 +127,7 @@ def attach_retrieval_configuration_routes(
             raise HTTPException(status_code=503, detail="AI configuration refiner is not configured on the backend")
         try:
             with connection_factory() as connection:
-                return refine_configuration(connection, collection_id, configuration, body.model_provider)
+                return refine_configuration(connection, collection_id, configuration, body.model_provider, authorization)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         except Exception as error:
@@ -146,14 +149,14 @@ def attach_retrieval_configuration_routes(
             with connection_factory() as connection:
                 if body.refine and refine_configuration is not None:
                     try:
-                        refined = refine_configuration(connection, collection_id, configuration, body.model_provider)
+                        refined = refine_configuration(connection, collection_id, configuration, body.model_provider, authorization)
                         configuration = validate_configuration(refined["configuration"])
                         refinement_meta = {
                             "refinement_notes": refined.get("refinement_notes"),
                             "source_summary": refined.get("source_summary"),
                         }
                     except Exception as ref_err:
-                        print(f"[config-refine] skipped during publish: {type(ref_err).__name__}: {ref_err}", flush=True)
+                        logger.exception("Configuration refinement failed during publish; publishing submitted configuration")
                         refinement_meta = {
                             "refinement_notes": f"Published submitted configuration (refinement skipped: {type(ref_err).__name__}).",
                         }

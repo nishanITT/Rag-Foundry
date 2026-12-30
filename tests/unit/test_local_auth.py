@@ -76,3 +76,16 @@ def test_local_auth_requires_both_environment_settings():
         assert "configured together" in str(error)
     else:
         raise AssertionError("Partial local auth environment must be rejected")
+
+
+def test_login_is_throttled_and_unknown_user_uses_password_work():
+    auth = LocalAuthenticator(
+        {"admin": {"password_hash": hash_password("admin-password"), "role": "Admin"}},
+        "local-test-secret-with-at-least-32-chars",
+    )
+    app = FastAPI()
+    attach_local_auth_routes(app, auth)
+    client = TestClient(app)
+    for _ in range(8):
+        assert client.post("/auth/login", json={"user_id": "missing", "password": "wrong"}).status_code == 401
+    assert client.post("/auth/login", json={"user_id": "admin", "password": "admin-password"}).status_code == 429

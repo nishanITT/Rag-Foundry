@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 ROLES = frozenset({"Platform Manager", "Admin", "End User"})
@@ -112,6 +112,8 @@ class LocalAuthenticator:
         self._secret = secret.encode("utf-8")
         self._ttl_seconds = ttl_seconds
         self._user_store: Any | None = None
+        self._dummy_password_hash = hash_password(secrets.token_urlsafe(32))
+        self._failed_logins: dict[str, tuple[int, int]] = {}
         self._users: dict[str, _ConfiguredUser] = {}
         allowed_keys = {
             frozenset({"password_hash", "role"}),
@@ -198,13 +200,20 @@ class LocalAuthenticator:
         return _ConfiguredUser(record["user_id"], record["password_hash"],
                                primary, record["data_scopes"], assigned_roles)
 
-    def sign_in(self, user_id: str, password: str) -> tuple[str, LocalPrincipal] | None:
+    def sign_in(self, user_id: str, password: str, client_id: str = "local") -> tuple[str, LocalPrincipal] | None:
+        now = int(time.time())
+        attempts, window_start = self._failed_logins.get(client_id, (0, now))
+        if now - window_start >= 60:
+            attempts, window_start = 0, now
+        if attempts >= 8:
+            raise HTTPException(status_code=429, detail="Too many sign-in attempts; try again later")
         key = user_id.casefold()
         record = self._lookup(key)
-        if record is None:
+        matches = _password_matches(password, record.password_hash if record is not None else self._dummy_password_hash)
+        if record is None or not matches:
+            self._failed_logins[client_id] = (attempts + 1, window_start)
             return None
-        if not _password_matches(password, record.password_hash):
-            return None
+        self._failed_logins.pop(client_id, None)
         token, expires_at = self._issue(
             record.user_id, record.role, record.data_scopes, record.roles
         )
@@ -362,8 +371,9 @@ class UserUpdateRequest(BaseModel):
 
 def attach_local_auth_routes(app: FastAPI, auth: LocalAuthenticator) -> None:
     @app.post("/auth/login")
-    def login(request: LoginRequest) -> dict[str, Any]:
-        result = auth.sign_in(request.user_id, request.password)
+    def login(payload: LoginRequest, request: Request) -> dict[str, Any]:
+        client_id = request.client.host if request.client is not None else "local"
+        result = auth.sign_in(payload.user_id, payload.password, client_id)
         if result is None:
             raise HTTPException(status_code=401, detail="User ID or password is incorrect",
                                 headers={"WWW-Authenticate": "Bearer"})

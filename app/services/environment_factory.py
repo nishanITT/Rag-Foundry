@@ -7,6 +7,7 @@ from threading import Lock
 from typing import Any, Callable, Mapping
 import hashlib
 import json
+from uuid import UUID
 
 from fastapi import HTTPException
 
@@ -109,6 +110,7 @@ def create_app_from_environment(
     connection_factory = None
 
     host_collection_authorizer = authorize_collection
+    allowed_data_scopes = None
     authorize_collection_read: Callable[[str, str | None], bool] | None = None
     host_evaluation_authorizer = authorize_evaluation
     host_configuration_authorizer = authorize_configuration
@@ -124,6 +126,12 @@ def create_app_from_environment(
                     return workspace_store.workspace_exists(conn, collection_id)
             except Exception:
                 return False
+
+        def principal_data_scopes(authorization: str | None) -> tuple[str, ...]:
+            principal = local_auth.authenticate(authorization)
+            return tuple(sorted(principal.data_scopes)) if principal is not None else ()
+
+        allowed_data_scopes = principal_data_scopes
 
         def authorize_collection(collection_id: str, authorization: str | None) -> bool:
             principal = local_auth.authenticate(authorization)
@@ -309,6 +317,59 @@ def create_app_from_environment(
                     delete_graph_revision(neo4j_driver, neo4j_database, collection_id, doc_text, revision_id)
             return repository.delete_document_records(collection_id, document_id)
 
+        def delete_workspace(collection_id: str) -> bool:
+            from app.services import workspace_store
+            if collection_id == workspace_collection_id:
+                raise ValueError("The default workspace cannot be deleted")
+            from app.indexing.graph_store.neo4j_store import delete_revision as delete_graph_revision
+            from app.indexing.vector_store.qdrant_store import delete_revision as delete_vector_revision
+
+            with repository.storage_guard():
+                with connection_factory() as connection, connection.transaction(), connection.cursor() as cursor:
+                    cursor.execute("SELECT deleting FROM workspaces WHERE collection_id = %s FOR UPDATE", (collection_id,))
+                    if cursor.fetchone() is None:
+                        return False
+                    cursor.execute(
+                        "SELECT 1 FROM ingestion_jobs WHERE collection_id = %s "
+                        "AND status IN ('queued', 'running', 'waiting_for_schema_review') LIMIT 1",
+                        (collection_id,),
+                    )
+                    if cursor.fetchone() is not None:
+                        raise RuntimeError("Workspace has active ingestion jobs")
+                    cursor.execute("UPDATE workspaces SET deleting = TRUE WHERE collection_id = %s", (collection_id,))
+                    cursor.execute("SELECT DISTINCT document_id::text, revision_id::text, source_path FROM ingestion_jobs WHERE collection_id = %s", (collection_id,))
+                    revisions = cursor.fetchall()
+
+                if revisions and not (values.get("QDRANT_URL") and values.get("QDRANT_COLLECTION") and all(
+                    values.get(name) for name in ("NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "NEO4J_DATABASE")
+                )):
+                    raise RuntimeError("Both vector and graph stores must be configured for cleanup")
+                for document_id, revision_id, _ in revisions:
+                    delete_vector_revision(qdrant, values["QDRANT_COLLECTION"], collection_id, document_id, revision_id)
+                    delete_graph_revision(neo4j_driver, values["NEO4J_DATABASE"], collection_id, document_id, revision_id)
+
+                uploads_root = Path(values.get("UPLOAD_DIRECTORY", "./uploads")).resolve()
+                for raw_path in {row[2] for row in revisions if row[2]}:
+                    source_path = Path(raw_path).resolve()
+                    try:
+                        source_path.relative_to(uploads_root)
+                    except ValueError as error:
+                        raise RuntimeError("Workspace source path is outside the upload directory") from error
+                    with connection_factory() as connection, connection.cursor() as cursor:
+                        cursor.execute("SELECT DISTINCT source_path FROM ingestion_jobs WHERE collection_id <> %s", (collection_id,))
+                        still_referenced = any(Path(row[0]).resolve() == source_path for row in cursor.fetchall() if row[0])
+                    if not still_referenced:
+                        source_path.unlink(missing_ok=True)
+
+                for document_id in {row[0] for row in revisions}:
+                    repository.delete_document_records(collection_id, UUID(document_id))
+                with connection_factory() as connection, connection.cursor() as cursor:
+                    cursor.execute("DELETE FROM eval_runs WHERE collection_id = %s", (collection_id,))
+                    cursor.execute("DELETE FROM retrieval_config_drafts WHERE collection_id = %s", (collection_id,))
+                    cursor.execute("DELETE FROM retrieval_config_versions WHERE collection_id = %s", (collection_id,))
+                    cursor.execute("DELETE FROM workspace_graph_schemas WHERE collection_id = %s", (collection_id,))
+                    return workspace_store.delete_workspace(connection, collection_id)
+
         cleanup_worker = RevisionCleanupRunner(repository, cleanup_revision)
         retrieval_runtime = None
         if resolve_retrieval_context is not None:
@@ -326,6 +387,7 @@ def create_app_from_environment(
         )
         def refine_configuration(
             connection: Any, collection_id: str, configuration: dict[str, Any], model_provider: str | None = None,
+            authorization: str | None = None,
         ) -> dict[str, Any]:
             from app.api.retrieval_configuration import validate_configuration
             from app.core.model_selection import resolve_provider_settings
@@ -340,7 +402,12 @@ def create_app_from_environment(
             effective = resolve_provider_settings(settings, chosen)
             client = extraction_client(effective)
             try:
-                ctx = collect_workspace_context(connection, collection_id)
+                principal = local_auth.authenticate(authorization) if local_auth is not None else None
+                if principal is None:
+                    data_scopes = ("shared",)
+                else:
+                    data_scopes = tuple(sorted(principal.data_scopes))
+                ctx = collect_workspace_context(connection, collection_id, data_scopes=data_scopes)
                 return refine_configuration_with_llm(
                     responses_client=client,
                     model=effective.extraction_model,
@@ -367,7 +434,9 @@ def create_app_from_environment(
             settings_snapshot=_public_snapshot(values),
             authorize_collection=authorize_collection,
             authorize_collection_read=authorize_collection_read,
+            allowed_data_scopes=allowed_data_scopes,
             delete_document=delete_document,
+            delete_workspace=delete_workspace,
             worker_poll_seconds=_positive_float(values, "INGESTION_WORKER_POLL_SECONDS", 1.0),
             cleanup_worker=cleanup_worker,
             cleanup_poll_seconds=_positive_float(values, "REVISION_CLEANUP_POLL_SECONDS", 30.0),

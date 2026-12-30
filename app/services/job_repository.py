@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+from contextlib import contextmanager
 from typing import Any, Callable
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
@@ -13,6 +14,17 @@ class JobRepository:
 
     def __init__(self, connection_factory: Callable[[], Any]):
         self._connection_factory = connection_factory
+
+    @contextmanager
+    def storage_guard(self):
+        """Serialize source-file registration and workspace cleanup across processes."""
+        with self._connection_factory() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", ("rag-foundry-source-storage",))
+                try:
+                    yield
+                finally:
+                    cursor.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", ("rag-foundry-source-storage",))
 
     def submit(
         self,
@@ -41,6 +53,9 @@ class JobRepository:
         job_fingerprint = hashlib.sha256(fingerprint_input.encode("utf-8")).hexdigest()
         with self._connection_factory() as connection:
             with connection.transaction(), connection.cursor() as cursor:
+                cursor.execute("SELECT 1 FROM workspaces WHERE collection_id = %s AND NOT deleting FOR SHARE", (collection_id,))
+                if cursor.fetchone() is None:
+                    raise ValueError("Workspace is unavailable or being deleted")
                 cursor.execute(
                     "INSERT INTO ingestion_jobs "
                     "(job_id, collection_id, data_scope, document_id, revision_id, source_hash, job_fingerprint, original_filename, source_path, "
