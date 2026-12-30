@@ -8,8 +8,7 @@ from app.services.custom_tool_store import validate_http_url
 
 
 class _Cursor:
-    def __init__(self, relation_name="approved_table"):
-        self.relation_name = relation_name
+    def __init__(self):
         self.calls = []
         self.description = [SimpleNamespace(name="value")]
 
@@ -23,13 +22,6 @@ class _Cursor:
         self.calls.append((query, params))
         self.query = query
 
-    def fetchone(self):
-        if "ingestion_table_catalog AS catalog" in self.query:
-            return ("id", "approved_table", "sample.docx", "table", 1,
-                    {"columns": []}, "", {}, "complete", "doc", "rev")
-        return ([{"Plan": {"Node Type": "Seq Scan", "Schema": "public",
-                            "Relation Name": self.relation_name}}],)
-
     def fetchall(self):
         if "ingestion_table_catalog AS catalog" in self.query:
             return [("id", "approved_table", "sample.docx", "table", 1,
@@ -38,10 +30,11 @@ class _Cursor:
 
 
 class _Connection:
-    def __init__(self, relation_name="approved_table"):
-        self.cursor_instance = _Cursor(relation_name)
+    def __init__(self):
+        self.cursor_instance = _Cursor()
 
-    def transaction(self):
+    def transaction(self, *, force_rollback):
+        assert force_rollback
         return self
 
     def __enter__(self):
@@ -59,17 +52,16 @@ def _scope():
 
 
 def test_custom_sql_is_limited_to_active_catalog_relations():
-    connection = _Connection("local_users")
+    connection = _Connection()
     with pytest.raises(ValueError, match="authorized workspace catalog tables"):
         execute_custom_tool(connection, {
             "kind": "sql", "config": {"sql": "SELECT password_hash FROM local_users"},
         }, {}, _scope())
-    assert len(connection.cursor_instance.calls) == 4
     assert not any(query.startswith("SELECT * FROM (SELECT password_hash")
                    for query, _ in connection.cursor_instance.calls)
 
 
-def test_custom_sql_binds_positional_parameters_and_checks_the_plan():
+def test_custom_sql_binds_positional_parameters_and_qualifies_catalog_table():
     connection = _Connection()
     result = execute_custom_tool(connection, {
         "kind": "sql",
@@ -77,8 +69,8 @@ def test_custom_sql_binds_positional_parameters_and_checks_the_plan():
                    "parameters": ["value"], "max_rows": 7},
     }, {"value": "ok"}, _scope())
     assert result["rows"] == [{"value": "ok"}]
-    assert connection.cursor_instance.calls[-2][1] == ("ok",)
     assert connection.cursor_instance.calls[-1][1] == ("ok",)
+    assert "public.approved_table" in connection.cursor_instance.calls[-1][0]
     assert "LIMIT 7" in connection.cursor_instance.calls[-1][0]
 
 
@@ -143,3 +135,31 @@ def test_http_tool_rejects_mixed_public_and_private_addresses(monkeypatch):
     ])
     with pytest.raises(ValueError, match="public IP"):
         execute_http_tool({"url": "https://example.test/path"}, {})
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.1", "192.168.0.1", "172.16.0.1", "169.254.169.254", "::1"])
+def test_mcp_rejects_nonpublic_dns_before_connecting(monkeypatch, address):
+    from app.retrieval.custom_tools import execute_mcp_tool
+    monkeypatch.setattr("app.retrieval.custom_tools.socket.getaddrinfo", lambda host, port, type: [
+        (None, None, None, None, (address, port))
+    ])
+    with pytest.raises(ValueError, match="public IP"):
+        execute_mcp_tool({"endpoint": "https://example.test/tool", "tool_name": "lookup"}, {})
+
+def test_custom_tool_test_route_hides_provider_error(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api import custom_tools
+
+    app = FastAPI()
+    manager = SimpleNamespace(has_role=lambda role: role == "Platform Manager")
+    custom_tools.attach_custom_tool_routes(app, connection_factory=_Connection, authenticate=lambda _: manager)
+    monkeypatch.setattr(custom_tools.custom_tool_store, "get_custom_tool", lambda *a, **kw: {"kind": "http"})
+
+    def unavailable(*args):
+        raise RuntimeError("private provider detail")
+
+    monkeypatch.setattr(custom_tools, "execute_custom_tool", unavailable)
+    response = TestClient(app).post("/collections/demo/custom-tools/tool/test", json={})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Custom tool test failed"}

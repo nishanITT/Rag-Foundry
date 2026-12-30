@@ -18,10 +18,6 @@ RESERVED_TOOL_NAMES = frozenset({
     "list_documents",
 })
 TOOL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
-_FORBIDDEN_SQL = re.compile(
-    r"\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|execute|call|do|vacuum|analyze|set|reset|pg_sleep|pg_read_file)\b",
-    re.IGNORECASE,
-)
 
 
 def validate_sql_query(sql: str) -> str:
@@ -30,10 +26,8 @@ def validate_sql_query(sql: str) -> str:
         raise ValueError("SQL query must not be blank")
     if ";" in cleaned or "--" in cleaned or "/*" in cleaned or "*/" in cleaned:
         raise ValueError("Custom SQL must be a single SELECT statement without comments or semicolons")
-    if not cleaned.lower().startswith(("select ", "with ")):
-        raise ValueError("Custom SQL must start with SELECT or WITH")
-    if _FORBIDDEN_SQL.search(cleaned):
-        raise ValueError("Custom SQL contains a disallowed keyword; only read-only SELECT queries are permitted")
+    from app.retrieval.custom_sql import validate_select
+    validate_select(cleaned)
     return cleaned
 
 

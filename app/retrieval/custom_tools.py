@@ -1,6 +1,5 @@
 """Safe execution handlers for custom tools (SQL, HTTP, MCP, web search)."""
 
-import json
 import ipaddress
 import re
 import socket
@@ -54,39 +53,20 @@ def execute_sql_tool(postgres: Any, config: dict[str, Any], arguments: dict[str,
 
     from app.retrieval.table_query import _read_catalog
 
-    allowed_tables = {("public", table.postgres_name) for table in _read_catalog(postgres, scope)}
-    wrapped = f"SELECT * FROM ({sql}) AS custom_tool_result LIMIT {max_rows}"
     if params and "%(" not in sql:
         bound_params: Any = tuple(params[name] for name in parameter_names)
     else:
         bound_params = params or None
 
-    def plan_relations(node: Any) -> set[tuple[str, str]]:
-        if isinstance(node, list):
-            relations: set[tuple[str, str]] = set()
-            for item in node:
-                relations.update(plan_relations(item))
-            return relations
-        if not isinstance(node, dict):
-            return set()
-        relations = set()
-        if isinstance(node.get("Relation Name"), str):
-            relations.add((node.get("Schema") or "public", node["Relation Name"]))
-        for value in node.values():
-            if isinstance(value, (dict, list)):
-                relations.update(plan_relations(value))
-        return relations
+    from app.retrieval.custom_sql import compile_select
 
-    with postgres.transaction(), postgres.cursor() as cursor:
+    with postgres.transaction(force_rollback=True), postgres.cursor() as cursor:
         cursor.execute("SET TRANSACTION READ ONLY")
         cursor.execute("SET LOCAL statement_timeout = '5000ms'")
-        cursor.execute("EXPLAIN (FORMAT JSON) " + wrapped, bound_params)
-        plan_result = cursor.fetchone()
-        plan = plan_result[0] if plan_result else []
-        if isinstance(plan, str):
-            plan = json.loads(plan)
-        if not plan_relations(plan) <= allowed_tables:
-            raise ValueError("Custom SQL may read only authorized workspace catalog tables")
+        allowed_tables = {table.postgres_name for table in _read_catalog(postgres, scope)}
+        cursor.execute("SET LOCAL search_path = pg_catalog")
+        statement, bound_params = compile_select(sql, bound_params, allowed_tables)
+        wrapped = f"SELECT * FROM ({statement}) AS custom_tool_result LIMIT {max_rows}"
         cursor.execute(wrapped, bound_params)
         cols = [desc.name for desc in cursor.description] if cursor.description else []
         rows = [dict(zip(cols, row)) for row in cursor.fetchall()]
