@@ -13,6 +13,10 @@ export default defineConfig(({ mode }) => {
         "/evaluation": apiTarget,
         "/auth": apiTarget,
         "/health": apiTarget,
+        "/workspaces": apiTarget,
+        "/providers": apiTarget,
+        "/workspace": apiTarget,
+        "/admin": apiTarget,
       },
     },
   };

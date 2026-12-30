@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import ConfigurationPage from "./ConfigurationPage";
+import { canRoleOpen } from "./access.js";
 import "./Workspace.css";
 
 type Page =
@@ -52,14 +53,6 @@ function roleShort(role: Role): string {
   if (role === "Platform Manager") return "PM";
   if (role === "Admin") return "AD";
   return "EU";
-}
-function canRoleOpen(role: Role, page: Page) {
-  if (role === "End User") return ["Overview", "Retrieval"].includes(page);
-  if (role === "Platform Manager")
-    return ["Overview", "Ingestion", "Retrieval", "Configuration"].includes(
-      page,
-    );
-  return page !== "Configuration";
 }
 function canOpen(roles: Role[], page: Page) {
   return roles.some((role) => canRoleOpen(role, page));
