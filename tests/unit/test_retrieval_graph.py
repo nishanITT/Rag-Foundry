@@ -78,3 +78,21 @@ def test_graph_query_plan_falls_back_to_original_query_and_one_hop():
                                     "What does CPP use?", "Extract search entities.")
     assert terms == ("What does CPP use?",)
     assert depth == 1
+
+
+def test_multiple_authorized_revisions_use_one_graph_query():
+    from unittest.mock import MagicMock
+
+    driver = MagicMock()
+    run = driver.session.return_value.__enter__.return_value.run
+    run.return_value.data.return_value = []
+    scope = RequestScope("user", "workspace", (
+        RevisionScope("workspace", "primary", "first", "shared"),
+        RevisionScope("workspace", "secondary", "second", "confidential"),
+    ), "confidential")
+    assert search_graph(driver, "neo4j", VectorStore(), "chunks", ("Example",), 2, scope, 3) == []
+    run.assert_called_once()
+    assert run.call_args.kwargs["revision_scopes"] == [
+        {"collection_id": "workspace", "document_id": "primary", "revision_id": "first", "data_scope": "shared"},
+        {"collection_id": "workspace", "document_id": "secondary", "revision_id": "second", "data_scope": "confidential"},
+    ]

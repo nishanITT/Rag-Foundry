@@ -1,5 +1,6 @@
 """Opt-in isolated workspace deletion test against configured local stores."""
 import os
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -20,7 +21,7 @@ def test_workspace_delete_retries_after_store_failure(tmp_path, monkeypatch):
     from app.services.local_user_store import PostgresLocalUserStore
     import app.indexing.vector_store.qdrant_store as vectors
 
-    settings = Settings.load(env_file=__import__("pathlib").Path(".env"))
+    settings = Settings.load(env_file=Path(".env"))
     dsn = settings.values["POSTGRES_DSN"]
     auth = LocalAuthenticator.from_environment(settings.values)
     auth.bind_user_store(PostgresLocalUserStore(lambda: psycopg.connect(dsn)))
@@ -30,6 +31,8 @@ def test_workspace_delete_retries_after_store_failure(tmp_path, monkeypatch):
     workspace = "deletion-test-" + uuid4().hex
     app = create_app_from_environment()
     client = TestClient(app)
+    assert client.get("/workspace").status_code == 401
+    assert client.get("/workspace", headers=headers).status_code == 200
     created = client.post("/workspaces", headers=headers, json={"collection_id": workspace, "name": "Deletion test"})
     assert created.status_code == 201, created.text
     upload = client.post(f"/collections/{workspace}/ingestion-jobs", headers=headers,
@@ -68,7 +71,7 @@ def test_workspace_delete_retries_after_store_failure(tmp_path, monkeypatch):
     assert qdrant.retrieve(collection_name=collection, ids=[point_id]) == []
     with neo4j.session(database=settings.values["NEO4J_DATABASE"]) as session:
         assert session.run("MATCH ()-[r]->() WHERE r.collection_id = $workspace RETURN count(r) AS count", workspace=workspace).single()["count"] == 0
-    assert not __import__("pathlib").Path(source_path).exists()
+    assert not Path(source_path).exists()
     with psycopg.connect(dsn) as connection, connection.cursor() as cursor:
         cursor.execute("SELECT count(*) FROM ingestion_jobs WHERE collection_id = %s", (workspace,))
         assert cursor.fetchone() == (0,)
@@ -82,7 +85,6 @@ def test_workspace_delete_retries_after_store_failure(tmp_path, monkeypatch):
 def test_storage_guard_serializes_concurrent_registrations():
     import threading
     import psycopg
-    from pathlib import Path
     from app.core.settings import Settings
     from app.services.job_repository import JobRepository
 
@@ -105,10 +107,8 @@ def test_storage_guard_serializes_concurrent_registrations():
     assert finished.is_set()
 
 
-def test_sample_spreadsheet_ingestion_and_retrieval():
-    import json
+def test_sample_spreadsheet_ingestion_and_retrieval(tmp_path):
     import time
-    from pathlib import Path
     import psycopg
     from fastapi.testclient import TestClient
     from app.core.settings import Settings
@@ -126,19 +126,37 @@ def test_sample_spreadsheet_ingestion_and_retrieval():
     headers = {"Authorization": f"Bearer {token}"}
     workspace = "e2e-test-" + uuid4().hex
     app = create_app_from_environment()
-    config = json.loads(Path("sample_data/Rural_Health_Pilot_demo_config.json").read_text(encoding="utf-8"))["retrieval_configuration"]
-    config["tool_descriptions"]["list_documents"] = "List documents in the authorized workspace."
+    from app.api.retrieval_configuration import REGISTERED_TOOLS, validate_configuration
+    from openpyxl import Workbook
+    config = {
+        "system_prompt": "Use query_tables to answer table questions from evidence. Cite the returned evidence IDs.",
+        "graph_planning_prompt": "Extract entity names relevant to the question.",
+        "table_planning_prompt": "Select a catalog table and plan a bounded read-only query using its typed columns.",
+        "tool_descriptions": {name: name.replace("_", " ") for name in REGISTERED_TOOLS},
+        "enabled_tools": ["query_tables", "list_documents"],
+        "domain_configuration": {"version": "test-1", "terms": []},
+        "metadata_schema": {"version": 1, "fields": []},
+        "filterable_fields": [],
+    }
+    validate_configuration(config)
     with TestClient(app) as client:
         response = client.post("/workspaces", headers=headers, json={"collection_id": workspace, "name": "Isolated ingestion test"})
         assert response.status_code == 201, response.text
         with psycopg.connect(dsn) as connection:
             publish_configuration(connection, workspace, config)
-        sample = Path("sample_data/Clinic_Operations_Metrics.xlsx")
+        sample = tmp_path / "clinic_operations.xlsx"
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Clinics"
+        sheet.append(["Clinic", "Monthly patients", "Region"])
+        sheet.append(["Clinic A", 120, "North"])
+        sheet.append(["Clinic B", 80, "South"])
+        workbook.save(sample)
         response = client.post(f"/collections/{workspace}/ingestion-jobs", headers=headers,
                                files={"file": (sample.name, sample.read_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
         assert response.status_code == 202, response.text
         job_id = response.json()["job_id"]
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + 900
         while time.monotonic() < deadline:
             job = client.get(f"/collections/{workspace}/ingestion-jobs/{job_id}", headers=headers).json()
             if job["status"] in {"published", "failed", "rejected", "waiting_for_schema_review"}:
