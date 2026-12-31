@@ -16,7 +16,7 @@ export default function Ingestion({
   const [files, setFiles] = useState<File[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [skipOcr, setSkipOcr] = useState(true);
-  const providers = useProviders(token);
+  const { providers, status: providerStatus } = useProviders(token);
   const [modelProvider, setModelProvider] = useState<string>("");
   const [metadata, setMetadata] = useState("");
   const [graph, setGraph] = useState("");
@@ -553,6 +553,11 @@ export default function Ingestion({
                     Default (
                     {providers.find((p) => p.is_default)?.label ?? "backend"})
                   </option>
+                  {providerStatus !== "ready" && (
+                    <option disabled>
+                      {providerStatus === "loading" ? "Loading providers…" : "Provider list unavailable"}
+                    </option>
+                  )}
                   {providers.map((item) => (
                     <option
                       key={item.provider}

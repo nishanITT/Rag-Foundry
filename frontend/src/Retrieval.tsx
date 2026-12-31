@@ -115,7 +115,7 @@ export default function Retrieval({
   const [dataScope, setDataScope] = useState<"shared" | "confidential">(
     "shared",
   );
-  const providers = useProviders(token);
+  const { providers, status: providerStatus } = useProviders(token);
   const [modelProvider, setModelProvider] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [liveTools, setLiveTools] = useState<
@@ -938,6 +938,11 @@ export default function Retrieval({
                       Default (
                       {providers.find((p) => p.is_default)?.label ?? "backend"})
                     </option>
+                    {providerStatus !== "ready" && (
+                      <option disabled>
+                        {providerStatus === "loading" ? "Loading providers…" : "Provider list unavailable"}
+                      </option>
+                    )}
                     {providers.map((item) => (
                       <option
                         key={item.provider}

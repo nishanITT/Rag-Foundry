@@ -64,19 +64,16 @@ def collect_workspace_context(connection: Any, collection_id: str, *, data_scope
         for filename, snippet in cursor.fetchall():
             excerpts.append({"filename": str(filename), "excerpt": str(snippet).strip()})
 
-        try:
-            cursor.execute(
-                "SELECT graph_schema FROM workspace_graph_schemas WHERE collection_id = %s",
-                (collection_id,),
-            )
-            row = cursor.fetchone()
-            if row and isinstance(row[0], dict):
-                graph_schema = {
-                    "entity_types": row[0].get("entity_types") or [],
-                    "relation_types": row[0].get("relation_types") or [],
-                }
-        except Exception:
-            graph_schema = None
+        cursor.execute(
+            "SELECT graph_schema FROM workspace_graph_schemas WHERE collection_id = %s",
+            (collection_id,),
+        )
+        row = cursor.fetchone()
+        if row and isinstance(row[0], dict):
+            graph_schema = {
+                "entity_types": row[0].get("entity_types") or [],
+                "relation_types": row[0].get("relation_types") or [],
+            }
 
     return {
         "collection_id": collection_id,

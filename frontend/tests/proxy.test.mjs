@@ -52,6 +52,8 @@ test("rendered workspace controls respect roles and upload scopes", async (t) =>
     const html = renderToStaticMarkup(createElement(ingestion, {
       ...common, canUpload: true, dataScopes,
     }));
+    assert.match(html, /Loading providers/);
+    assert.equal(html.includes("Gemini"), false);
     assert.equal(html.includes("Confidential"), dataScopes.includes("confidential"));
     assert.equal(html.includes("Shared"), dataScopes.includes("shared"));
     assert.equal(html.split('name="ingestion-scope"').length - 1, dataScopes.length);

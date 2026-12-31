@@ -55,48 +55,36 @@ export type ProviderOption = {
   is_default: boolean;
 };
 
-const FALLBACK_PROVIDERS: ProviderOption[] = [
-  {
-    provider: "local",
-    label: "Local Qwen",
-    configured: true,
-    default_model: "rag-foundry-local",
-    is_default: true,
-  },
-  {
-    provider: "groq",
-    label: "Groq",
-    configured: true,
-    default_model: "openai/gpt-oss-120b",
-    is_default: false,
-  },
-  {
-    provider: "gemini",
-    label: "Gemini",
-    configured: true,
-    default_model: "gemini-2.5-flash",
-    is_default: false,
-  },
-];
+type ProviderState = {
+  providers: ProviderOption[];
+  status: "loading" | "unavailable" | "ready";
+};
 
-export function useProviders(token: string): ProviderOption[] {
-  const [providers, setProviders] =
-    useState<ProviderOption[]>(FALLBACK_PROVIDERS);
+export function useProviders(token: string): ProviderState {
+  const [result, setResult] = useState<{ token: string; state: ProviderState } | null>(null);
   useEffect(() => {
     if (!token) return;
-    let active = true;
-    fetch(`${API}/providers`, { headers: { Authorization: token } })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active || !data || !Array.isArray(data.providers)) return;
-        setProviders(data.providers as ProviderOption[]);
+    const controller = new AbortController();
+    fetch(`${API}/providers`, {
+      headers: { Authorization: token },
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Provider lookup failed");
+        const data = await response.json();
+        if (!Array.isArray(data.providers)) throw new Error("Invalid provider response");
+        if (!controller.signal.aborted) {
+          setResult({ token, state: { providers: data.providers, status: "ready" } });
+        }
       })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setResult({ token, state: { providers: [], status: "unavailable" } });
+        }
+      });
+    return () => controller.abort();
   }, [token]);
-  return providers;
+  return result?.token === token ? result.state : { providers: [], status: "loading" };
 }
 
 export type WorkspaceItem = {
