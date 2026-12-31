@@ -150,3 +150,23 @@ def test_evidence_records_inherit_parent_scope_and_skip_nested_source():
             "source": {"section_id": "sec-1", "location": {"page_number": 2}},
         }
     ]
+
+
+def test_structured_answer_with_tools_still_available_skips_formatting_call():
+    responses = FakeResponses()
+    tool = ToolDefinition("lookup", "Look up evidence.", {
+        "type": "object", "properties": {"value": {"type": "string"}},
+        "required": ["value"], "additionalProperties": False,
+    }, lambda _scope, _args: {"evidence_id": "chunk-1"})
+    graph = build_retrieval_graph(
+        SimpleNamespace(responses=responses), "model",
+        ToolRegistry((tool,), frozenset({"lookup"})), "Answer from evidence.",
+    )
+    result = graph.invoke({"scope": RequestScope("user", "ws", ()),
+                           "messages": [{"role": "user", "content": "lookup"}]})
+    assert result["status"] == "complete"
+    assert result["citations"] == ["chunk-1"]
+    assert len(responses.calls) == 2
+    assert responses.calls[1]["tools"]
+    assert "Call tools as needed" in responses.calls[0]["instructions"]
+    assert '"citations" (array of exact evidence IDs)' in responses.calls[0]["instructions"]

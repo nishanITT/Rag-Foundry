@@ -152,6 +152,7 @@ def test_sample_spreadsheet_ingestion_and_retrieval(tmp_path):
         sheet.append(["Clinic A", 120, "North"])
         sheet.append(["Clinic B", 80, "South"])
         workbook.save(sample)
+        started = time.monotonic()
         response = client.post(f"/collections/{workspace}/ingestion-jobs", headers=headers,
                                files={"file": (sample.name, sample.read_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
         assert response.status_code == 202, response.text
@@ -163,9 +164,12 @@ def test_sample_spreadsheet_ingestion_and_retrieval(tmp_path):
                 break
             time.sleep(2)
         assert job["status"] == "published", f"Ingestion did not publish: {job}"
+        print(f"Workbook ingestion and publication: {time.monotonic() - started:.2f}s", flush=True)
         catalog = client.get(f"/collections/{workspace}/ingestion-jobs/{job_id}/catalog", headers=headers)
         assert catalog.status_code == 200 and catalog.json()["tables"]
+        started = time.monotonic()
         result = client.post("/retrieval/answer", headers=headers, json={"collection_id": workspace, "question": "What information is available in the clinic operations table?"})
+        print(f"Workbook retrieval: {time.monotonic() - started:.2f}s", flush=True)
         assert result.status_code == 200, result.text
         assert result.json().get("status") == "complete", result.text
         assert "query_tables" in result.json().get("tools_called", [])

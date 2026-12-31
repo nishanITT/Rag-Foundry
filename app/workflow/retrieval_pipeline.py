@@ -123,13 +123,20 @@ def build_retrieval_graph(responses_client: Any, model: str, registry: ToolRegis
             return [identifier for item in value for identifier in collect_evidence_ids(item)]
         return []
 
+    answer_instructions = (
+        system_prompt + "\n\nWhen you are ready to answer, return only a JSON object with keys "
+        '"answer" (string), "citations" (array of exact evidence IDs), and "status" '
+        '("complete", "partial", "insufficient", or "unavailable"). '
+        "Call tools as needed before returning this object."
+    )
+
     def agent(state: RetrievalState) -> dict[str, Any]:
         tools = [{"type": "function", "name": item.name, "description": item.description,
                   "parameters": item.input_schema, "strict": True}
                  for item in registry.definitions()] if state.get("tool_calls", 0) < max_tool_calls else []
         request_kwargs: dict[str, Any] = {
             "model": model,
-            "instructions": system_prompt,
+            "instructions": answer_instructions,
             "input": state.get("pending_outputs", state["messages"]),
             "previous_response_id": state.get("previous_response_id"),
             "tools": tools,
