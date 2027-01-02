@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "entity_types": ["Publication", "Indicator"],
+  "relation_types": ["REPORTED_IN"],
+  "entity_descriptions": {
+    "Publication": "A specific source report or bulletin identified by its title and edition when supplied.",
+    "Indicator": "A named measure reported in a publication. Preserve qualifiers that identify a distinct measure."
+  },
+  "validation_schema": {
+    "Indicator": {
+      "REPORTED_IN": ["Publication"]
+    }
+  },
+  "property_categories": {
+    "Publication": [
+      {
+        "name": "edition",
+        "type": "string",
+        "definition": "The version or edition of the publication as explicitly written in the source."
+      }
+    ]
+  },
+  "relation_property_categories": {
+    "REPORTED_IN": [
+      {
+        "name": "reporting_note",
+        "type": "string",
+        "definition": "An explicit qualification in the source about how this publication reports this indicator."
+      }
+    ]
+  }
+}

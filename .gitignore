@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.pytest-temp/
+.env
+.env.*
+!.env.example
+frontend/node_modules/
+frontend/dist/
+uploads/
+*.log
+.DS_Store
+Thumbs.db
+ckean code agile development.pdf
+tmp/
+docs/
+sample_data/
+output/
