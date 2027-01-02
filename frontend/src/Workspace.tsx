@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { type Page, type Session, type WorkspaceItem, API, nav, roleShort, canOpen, SESSION_STORAGE_KEY, loadStoredSession } from "./workspaceShared";
+import { type Page, type Session, type WorkspaceItem, API, nav, roleShort, canOpen, SESSION_STORAGE_KEY, loadStoredSession, fetchDefaultWorkspace } from "./workspaceShared";
 import ConfigurationPage from "./ConfigurationPage";
 import LoginPortal from "./LoginPortal";
 import Overview from "./Overview";
@@ -49,10 +49,11 @@ function App() {
     }
   }, []);
 
+  const sessionToken = session?.token;
   useEffect(() => {
+    if (!sessionToken) return;
     let active = true;
-    fetch(`${API}/workspace`)
-      .then((response) => (response.ok ? response.json() : null))
+    fetchDefaultWorkspace(sessionToken)
       .then((data: unknown) => {
         if (
           active &&
@@ -68,7 +69,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [sessionToken]);
   useEffect(() => {
     if (!session) return;
     const timer = window.setTimeout(

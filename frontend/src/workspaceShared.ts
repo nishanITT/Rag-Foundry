@@ -126,3 +126,8 @@ export function mergeTrackedJobs(
   });
   return [...unique, ...current];
 }
+
+export async function fetchDefaultWorkspace(token: string): Promise<unknown> {
+  const response = await fetch(`${API}/workspace`, { headers: { Authorization: token } });
+  return response.ok ? response.json() : null;
+}

@@ -166,3 +166,21 @@ def test_file_serving_enforces_configured_root_and_document_access(tmp_path):
     assert client.get(url).status_code == 403
     cursor.fetchone.return_value = (str(root / "missing.pdf"), source.name)
     assert client.get(url).status_code == 404
+
+
+def test_stream_failure_logs_without_exposing_provider_details(caplog, capsys):
+    import json
+
+    class FailingRuntime:
+        def answer(self, **kwargs):
+            raise RuntimeError("private provider detail")
+
+    app = FastAPI()
+    attach_retrieval_route(app, FailingRuntime(), lambda *_: (RequestScope("p", "w", ()), configuration()))
+    response = TestClient(app).post("/retrieval/answer/stream", json={"collection_id": "w", "question": "Details?"})
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[-1] == {"type": "error", "detail": "Retrieval is temporarily unavailable"}
+    assert any(record.message == "Streaming retrieval failed" and record.error_type == "RuntimeError"
+               for record in caplog.records)
+    assert "private provider detail" not in response.text + caplog.text + capsys.readouterr().out
