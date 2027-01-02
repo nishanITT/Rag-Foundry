@@ -109,6 +109,7 @@ def create_app_from_environment(
     connection_factory = None
 
     host_collection_authorizer = authorize_collection
+    allowed_data_scopes = None
     authorize_collection_read: Callable[[str, str | None], bool] | None = None
     host_evaluation_authorizer = authorize_evaluation
     host_configuration_authorizer = authorize_configuration
@@ -124,6 +125,12 @@ def create_app_from_environment(
                     return workspace_store.workspace_exists(conn, collection_id)
             except Exception:
                 return False
+
+        def principal_data_scopes(authorization: str | None) -> tuple[str, ...]:
+            principal = local_auth.authenticate(authorization)
+            return tuple(sorted(principal.data_scopes)) if principal is not None else ()
+
+        allowed_data_scopes = principal_data_scopes
 
         def authorize_collection(collection_id: str, authorization: str | None) -> bool:
             principal = local_auth.authenticate(authorization)
@@ -309,6 +316,20 @@ def create_app_from_environment(
                     delete_graph_revision(neo4j_driver, neo4j_database, collection_id, doc_text, revision_id)
             return repository.delete_document_records(collection_id, document_id)
 
+        from functools import partial
+        from app.services.workspace_cleanup import delete_workspace as cleanup_workspace
+
+        delete_workspace = partial(
+            cleanup_workspace,
+            workspace_collection_id=workspace_collection_id,
+            connection_factory=connection_factory,
+            repository=repository,
+            values=values,
+            qdrant=qdrant,
+            neo4j_driver=neo4j_driver,
+            upload_directory=Path(values.get("UPLOAD_DIRECTORY", "./uploads")),
+        )
+
         cleanup_worker = RevisionCleanupRunner(repository, cleanup_revision)
         retrieval_runtime = None
         if resolve_retrieval_context is not None:
@@ -326,6 +347,7 @@ def create_app_from_environment(
         )
         def refine_configuration(
             connection: Any, collection_id: str, configuration: dict[str, Any], model_provider: str | None = None,
+            authorization: str | None = None,
         ) -> dict[str, Any]:
             from app.api.retrieval_configuration import validate_configuration
             from app.core.model_selection import resolve_provider_settings
@@ -340,7 +362,12 @@ def create_app_from_environment(
             effective = resolve_provider_settings(settings, chosen)
             client = extraction_client(effective)
             try:
-                ctx = collect_workspace_context(connection, collection_id)
+                principal = local_auth.authenticate(authorization) if local_auth is not None else None
+                if principal is None:
+                    data_scopes = ("shared",)
+                else:
+                    data_scopes = tuple(sorted(principal.data_scopes))
+                ctx = collect_workspace_context(connection, collection_id, data_scopes=data_scopes)
                 return refine_configuration_with_llm(
                     responses_client=client,
                     model=effective.extraction_model,
@@ -367,7 +394,9 @@ def create_app_from_environment(
             settings_snapshot=_public_snapshot(values),
             authorize_collection=authorize_collection,
             authorize_collection_read=authorize_collection_read,
+            allowed_data_scopes=allowed_data_scopes,
             delete_document=delete_document,
+            delete_workspace=delete_workspace,
             worker_poll_seconds=_positive_float(values, "INGESTION_WORKER_POLL_SECONDS", 1.0),
             cleanup_worker=cleanup_worker,
             cleanup_poll_seconds=_positive_float(values, "REVISION_CLEANUP_POLL_SECONDS", 30.0),

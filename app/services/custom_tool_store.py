@@ -1,7 +1,10 @@
 """PostgreSQL store and validation for custom tools (SQL, HTTP, MCP, web search)."""
 
 import json
+import ipaddress
 import re
+import socket
+from urllib.parse import urlsplit
 import uuid
 from typing import Any
 
@@ -15,10 +18,6 @@ RESERVED_TOOL_NAMES = frozenset({
     "list_documents",
 })
 TOOL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
-_FORBIDDEN_SQL = re.compile(
-    r"\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|execute|call|do|vacuum|analyze|set|reset|pg_sleep|pg_read_file)\b",
-    re.IGNORECASE,
-)
 
 
 def validate_sql_query(sql: str) -> str:
@@ -27,17 +26,42 @@ def validate_sql_query(sql: str) -> str:
         raise ValueError("SQL query must not be blank")
     if ";" in cleaned or "--" in cleaned or "/*" in cleaned or "*/" in cleaned:
         raise ValueError("Custom SQL must be a single SELECT statement without comments or semicolons")
-    if not cleaned.lower().startswith(("select ", "with ")):
-        raise ValueError("Custom SQL must start with SELECT or WITH")
-    if _FORBIDDEN_SQL.search(cleaned):
-        raise ValueError("Custom SQL contains a disallowed keyword; only read-only SELECT queries are permitted")
+    from app.retrieval.custom_sql import validate_select
+    validate_select(cleaned)
     return cleaned
 
 
-def validate_http_url(url: str) -> str:
+def validate_http_url(
+    url: str,
+    *,
+    resolve: bool = False,
+    resolver: Any = socket.getaddrinfo,
+) -> str:
     cleaned = url.strip()
-    if not cleaned.startswith(("https://", "http://")):
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("URL must start with http:// or https://")
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as error:
+        raise ValueError("URL contains an invalid port") from error
+    host = parsed.hostname.rstrip(".").casefold()
+    if host == "localhost" or host.endswith(".localhost"):
+        raise ValueError("Custom tool URLs must not target local or private hosts")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and not address.is_global:
+        raise ValueError("Custom tool URLs must not target local or private hosts")
+    if resolve:
+        try:
+            records = resolver(host, port, type=socket.SOCK_STREAM)
+        except OSError as error:
+            raise ValueError("Custom tool URL host could not be resolved") from error
+        addresses = {ipaddress.ip_address(record[4][0].split("%", 1)[0]) for record in records}
+        if not addresses or any(not address.is_global for address in addresses):
+            raise ValueError("Custom tool URLs must resolve only to public IP addresses")
     return cleaned
 
 

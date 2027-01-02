@@ -42,11 +42,11 @@ def extraction_client(settings: Settings, client_factory: Callable[..., Any] | N
     options = {"api_key": api_key, "timeout": timeout}
     if settings.extraction_provider == "groq":
         from app.core.gemini_responses import GeminiResponsesClient
-        options["base_url"] = "https://api.groq.com/openai/v1"
+        options["base_url"] = settings.values.get("GROQ_BASE_URL", "").strip() or "https://api.groq.com/openai/v1"
         return GeminiResponsesClient(client_factory(**options))
     if settings.extraction_provider == "gemini":
         from app.core.gemini_responses import GeminiResponsesClient
-        options["base_url"] = "https://generativelanguage.googleapis.com/v1beta/openai/"
+        options["base_url"] = settings.values.get("GEMINI_BASE_URL", "").strip() or "https://generativelanguage.googleapis.com/v1beta/openai/"
         return GeminiResponsesClient(client_factory(**options))
     return client_factory(**options)
 

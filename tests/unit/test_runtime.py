@@ -62,7 +62,8 @@ def test_application_wires_api_and_worker_lifecycle(tmp_path: Path):
     )
 
     with TestClient(app) as client:
-        workspace = client.get("/workspace")
+        assert client.get("/workspace").status_code == 401
+        workspace = client.get("/workspace", headers={"Authorization": "Bearer test"})
         assert workspace.status_code == 200
         assert workspace.json() == {"collection_id": "workspace"}
         response = client.get(

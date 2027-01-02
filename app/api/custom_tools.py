@@ -1,5 +1,6 @@
 """API routes for managing custom tools (SQL-by-form, HTTP, MCP, web search)."""
 
+import logging
 from typing import Any, Callable
 
 from fastapi import FastAPI, Header, HTTPException
@@ -7,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.retrieval.custom_tools import execute_custom_tool
 from app.services import custom_tool_store
+
+logger = logging.getLogger(__name__)
 
 
 class CustomToolCreateRequest(BaseModel):
@@ -38,6 +41,7 @@ def attach_custom_tool_routes(
     *,
     connection_factory: Callable[[], Any],
     authenticate: Callable[[str | None], Any],
+    resolve_scope: Callable[[str | None, str, str], Any] | None = None,
 ) -> None:
     def require_reader(authorization: str | None) -> Any:
         principal = authenticate(authorization)
@@ -141,13 +145,18 @@ def attach_custom_tool_routes(
         request: CustomToolTestRequest,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        require_manager(authorization)
+        principal = require_manager(authorization)
         with connection_factory() as conn:
             record = custom_tool_store.get_custom_tool(conn, collection_id, tool_id, sanitize=False)
             if record is None:
                 raise HTTPException(status_code=404, detail="Custom tool not found")
             try:
-                result = execute_custom_tool(conn, record, request.arguments)
+                scope = None
+                if record["kind"] == "sql" and resolve_scope is not None:
+                    data_scope = "confidential" if "confidential" in principal.data_scopes else "shared"
+                    scope = resolve_scope(authorization, collection_id, data_scope)
+                result = execute_custom_tool(conn, record, request.arguments, scope)
             except Exception as error:
-                raise HTTPException(status_code=400, detail=str(error)) from error
+                logger.exception("Custom tool test failed", extra={"tool_id": tool_id})
+                raise HTTPException(status_code=400, detail="Custom tool test failed") from error
         return {"ok": True, "result": result}

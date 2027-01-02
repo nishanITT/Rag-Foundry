@@ -1,11 +1,13 @@
 """Scoped upload and status routes for ingestion jobs."""
 
 import hashlib
+import asyncio
 import json
 import os
 from pathlib import Path
 from typing import Any, Callable
 from uuid import UUID
+from contextlib import nullcontext
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile, status
 from pydantic import BaseModel
@@ -66,6 +68,7 @@ def create_app(
     settings_snapshot: dict[str, Any],
     authorize_collection: Callable[[str, str | None], bool],
     authorize_collection_read: Callable[[str, str | None], bool] | None = None,
+    allowed_data_scopes: Callable[[str | None], tuple[str, ...]] | None = None,
     delete_document: Callable[[str, UUID], bool] | None = None,
     maximum_upload_bytes: int = 50 * 1024 * 1024,
     resolve_metadata_schema: Callable[[str], dict[str, Any] | None] | None = None,
@@ -90,6 +93,11 @@ def create_app(
         if not read_authorizer(collection_id, authorization):
             raise HTTPException(status_code=404, detail="Collection not found")
 
+    def visible_scopes(authorization: str | None) -> tuple[str, ...]:
+        if allowed_data_scopes is None:
+            return ("shared", "confidential")
+        return allowed_data_scopes(authorization)
+
     @api.get("/collections/{collection_id}/ingestion-jobs")
     def list_jobs(
         collection_id: str,
@@ -99,7 +107,8 @@ def create_app(
         lister = getattr(repository, "list_jobs", None)
         if not callable(lister):
             raise HTTPException(status_code=503, detail="Ingestion job listing is unavailable")
-        return {"jobs": lister(collection_id)}
+        scopes = set(visible_scopes(authorization))
+        return {"jobs": [job for job in lister(collection_id) if job.get("data_scope", "shared") in scopes]}
 
     @api.post("/collections/{collection_id}/ingestion-jobs", status_code=status.HTTP_202_ACCEPTED)
     async def submit_job(
@@ -115,6 +124,8 @@ def create_app(
         authorize(collection_id, authorization)
         if data_scope not in {"shared", "confidential"}:
             raise HTTPException(status_code=422, detail="Data scope must be shared or confidential")
+        if data_scope not in visible_scopes(authorization):
+            raise HTTPException(status_code=403, detail=f"{data_scope.title()} data access is not granted")
         if not file.filename or Path(file.filename).suffix.lower() not in ALLOWED_SUFFIXES:
             raise HTTPException(status_code=415, detail="Unsupported document format")
         try:
@@ -136,7 +147,11 @@ def create_app(
         temporary = upload_directory / (".upload-" + os.urandom(16).hex())
         digest = hashlib.sha256()
         total_bytes = 0
+        storage_guard = repository.storage_guard() if callable(getattr(repository, "storage_guard", None)) else nullcontext()
+        guard_entered = False
         try:
+            await asyncio.to_thread(storage_guard.__enter__)
+            guard_entered = True
             with temporary.open("xb") as destination:
                 while content := await file.read(CHUNK_BYTES):
                     total_bytes += len(content)
@@ -205,13 +220,15 @@ def create_app(
                 source_path.unlink(missing_ok=True)
             raise HTTPException(status_code=503, detail="Unable to register ingestion job") from error
         finally:
+            if guard_entered:
+                await asyncio.to_thread(storage_guard.__exit__, None, None, None)
             await file.close()
 
     @api.get("/collections/{collection_id}/ingestion-jobs/{job_id}")
     def get_job(collection_id: str, job_id: UUID, authorization: str | None = Header(default=None)) -> dict[str, Any]:
         authorize_read(collection_id, authorization)
         result = repository.get(collection_id, job_id)
-        if result is None:
+        if result is None or result.get("data_scope", "shared") not in set(visible_scopes(authorization)):
             raise HTTPException(status_code=404, detail="Ingestion job not found")
         return result
 
@@ -219,7 +236,8 @@ def create_app(
     def get_catalog(collection_id: str, job_id: UUID, authorization: str | None = Header(default=None)) -> dict[str, Any]:
         authorize_read(collection_id, authorization)
         result = repository.get_catalog(collection_id, job_id)
-        if result is None:
+        job = repository.get(collection_id, job_id)
+        if result is None or job is None or job.get("data_scope", "shared") not in set(visible_scopes(authorization)):
             raise HTTPException(status_code=404, detail="Ingestion job not found")
         return result
 

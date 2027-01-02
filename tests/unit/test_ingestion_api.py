@@ -40,13 +40,14 @@ class FakeRepository:
         return {"tables": [], "diagnostics": [{"code": "unresolved_chart"}]}
 
 
-def build_client(tmp_path, authorize=None, max_bytes=1024, resolve_metadata_schema=None):
+def build_client(tmp_path, authorize=None, max_bytes=1024, resolve_metadata_schema=None, allowed_scopes=None):
     repository = FakeRepository()
     app = create_app(
         repository=repository,
         upload_directory=tmp_path,
         settings_snapshot={"CHUNK_SIZE_CHARACTERS": 512, "GROQ_API_KEY": "must-not-persist"},
         authorize_collection=authorize or (lambda collection_id, authorization: authorization == "Bearer test"),
+        allowed_data_scopes=allowed_scopes,
         maximum_upload_bytes=max_bytes,
         resolve_metadata_schema=resolve_metadata_schema,
     )
@@ -58,6 +59,20 @@ def test_health_route_identifies_rag_foundry_without_auth(tmp_path):
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "service": "rag-foundry"}
+
+
+def test_shared_only_reader_cannot_list_or_open_confidential_jobs(tmp_path):
+    client, repository = build_client(tmp_path, allowed_scopes=lambda _auth: ("shared",))
+    repository.job["data_scope"] = "confidential"
+    repository.job["original_filename"] = "private.pdf"
+    repository.list_jobs = lambda _collection: [repository.job, {"data_scope": "shared", "original_filename": "public.pdf"}]
+    headers = {"Authorization": "Bearer test"}
+    response = client.get("/collections/policy/ingestion-jobs", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["jobs"] == [{"data_scope": "shared", "original_filename": "public.pdf"}]
+    path = f"/collections/policy/ingestion-jobs/{repository.job['job_id']}"
+    assert client.get(path, headers=headers).status_code == 404
+    assert client.get(path + "/catalog", headers=headers).status_code == 404
 
 
 def test_upload_is_scoped_streamed_and_credentials_are_not_saved(tmp_path):
@@ -96,6 +111,16 @@ def test_upload_persists_confidential_scope_and_rejects_unknown_scope(tmp_path):
         files={"file": ("invalid.pdf", b"%PDF-1.7 invalid", "application/pdf")},
     )
     assert invalid.status_code == 422
+
+
+def test_confidential_upload_requires_explicit_scope_access(tmp_path):
+    client, repository = build_client(tmp_path, allowed_scopes=lambda _auth: ("shared",))
+    response = client.post(
+        "/collections/policy/ingestion-jobs", headers={"Authorization": "Bearer test"},
+        data={"data_scope": "confidential"}, files={"file": ("private.pdf", b"%PDF-1.7 private", "application/pdf")},
+    )
+    assert response.status_code == 403
+    assert repository.submissions == []
 
 
 def test_upload_uses_published_metadata_schema_when_request_omits_one(tmp_path):

@@ -1,3 +1,4 @@
+import json
 import unittest
 from types import SimpleNamespace
 
@@ -38,10 +39,11 @@ class RetrievalTableTests(unittest.TestCase):
                 return Cursor(self.calls)
 
         class Responses:
-            def create(self, **_kwargs):
-                plan = {"table_id": "table-1", "columns": ["region"], "filters": [],
-                        "aggregate": None, "limit": 5}
-                import json
+            def create(self, **kwargs):
+                schema = kwargs["text"]["format"]["schema"]
+                assert "table_id" not in schema["properties"]
+                assert "table_id" not in json.loads(kwargs["input"][1]["content"])[0]
+                plan = {"columns": ["region"], "filters": [], "aggregate": None, "limit": 5}
                 return SimpleNamespace(status="completed", output_text=json.dumps(plan))
 
         connection = Connection()
@@ -50,6 +52,7 @@ class RetrievalTableTests(unittest.TestCase):
                               "list regions", "Choose a typed query plan.", maximum_rows=5)
         self.assertEqual(result["rows"], [{"region": "North"}])
         self.assertEqual(result["tables"][0]["filename"], "report.xlsx")
+        self.assertEqual(result["tables"][0]["table_id"], "table-1")
         self.assertTrue(any("ingestion_documents" in statement for statement, _ in connection.calls))
         catalog_query = next(statement for statement, _ in connection.calls if "ingestion_table_catalog AS catalog" in statement)
         self.assertIn("catalog.data_scope = %s", catalog_query)

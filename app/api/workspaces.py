@@ -1,11 +1,14 @@
 """API routes for managing multiple workspaces (use cases / assistants)."""
 
+import logging
 from typing import Any, Callable
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.services import workspace_store
+
+logger = logging.getLogger(__name__)
 
 
 class WorkspaceCreateRequest(BaseModel):
@@ -28,6 +31,7 @@ def attach_workspace_routes(
     *,
     connection_factory: Callable[[], Any],
     authenticate: Callable[[str | None], Any],
+    delete_workspace: Callable[[str], bool] | None = None,
 ) -> None:
     def require_user(authorization: str | None) -> Any:
         principal = authenticate(authorization)
@@ -105,10 +109,16 @@ def attach_workspace_routes(
         if not principal.has_role("Admin"):
             raise HTTPException(status_code=403, detail="Admin role is required")
         try:
-            with connection_factory() as conn:
-                deleted = workspace_store.delete_workspace(conn, collection_id)
+            if delete_workspace is None:
+                raise HTTPException(status_code=503, detail="Workspace cleanup is unavailable")
+            deleted = delete_workspace(collection_id)
+        except HTTPException:
+            raise
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        except Exception as error:
+            logger.exception("Workspace cleanup failed", extra={"collection_id": collection_id})
+            raise HTTPException(status_code=503, detail="Workspace cleanup could not be completed") from error
         if not deleted:
             raise HTTPException(status_code=404, detail="Workspace not found")
         return {"status": "deleted"}

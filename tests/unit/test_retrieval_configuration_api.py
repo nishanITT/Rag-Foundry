@@ -35,7 +35,7 @@ class FakeConnection:
         return False
 
 
-def build_client(monkeypatch, authorized=True):
+def build_client(monkeypatch, authorized=True, refine=None):
     calls = []
     monkeypatch.setattr(retrieval_configuration.store, "get_draft", lambda *_: None)
     monkeypatch.setattr(retrieval_configuration.store, "save_draft", lambda *args: calls.append(("save", args[-1])))
@@ -49,6 +49,7 @@ def build_client(monkeypatch, authorized=True):
     retrieval_configuration.attach_retrieval_configuration_routes(
         app,
         connection_factory=FakeConnection,
+        refine_configuration=refine,
         authorize_configuration=lambda _authorization, _collection, _action: authorized,
     )
     return TestClient(app), calls
@@ -84,3 +85,17 @@ def test_configuration_publish_rejects_unregistered_tool(monkeypatch):
         json={"configuration": invalid},
     )
     assert response.status_code == 422
+
+
+def test_publish_logs_refinement_failure_and_preserves_submitted_config(monkeypatch, caplog):
+    def fail(*args):
+        raise RuntimeError("private provider detail")
+
+    client, calls = build_client(monkeypatch, refine=fail)
+    response = client.post("/collections/demo/retrieval-configuration/publish",
+                           json={"configuration": configuration(), "refine": True})
+    assert response.status_code == 200
+    assert "private provider detail" not in response.text
+    assert "Configuration refinement failed" in caplog.text
+    assert calls[0][0] == "publish"
+    assert calls[0][1]["system_prompt"] == configuration()["system_prompt"]

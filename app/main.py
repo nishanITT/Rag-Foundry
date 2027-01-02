@@ -25,7 +25,9 @@ def create_app(
     settings_snapshot: dict[str, Any],
     authorize_collection: Callable[[str, str | None], bool],
     authorize_collection_read: Callable[[str, str | None], bool] | None = None,
+    allowed_data_scopes: Callable[[str | None], tuple[str, ...]] | None = None,
     delete_document: Callable[[str, Any], bool] | None = None,
+    delete_workspace: Callable[[str], bool] | None = None,
     worker_poll_seconds: float = 1.0,
     cleanup_worker: Any | None = None,
     cleanup_poll_seconds: float = 30.0,
@@ -36,7 +38,7 @@ def create_app(
     authorize_evaluation: EvaluationAuthorizer | None = None,
     authorize_configuration: ConfigurationAuthorizer | None = None,
     configuration_connection_factory: Callable[[], Any] | None = None,
-    refine_configuration: Callable[[Any, str, dict[str, Any], str | None], dict[str, Any]] | None = None,
+    refine_configuration: Callable[[Any, str, dict[str, Any], str | None, str | None], dict[str, Any]] | None = None,
     local_auth: LocalAuthenticator | None = None,
     evaluation_connection_factory: Callable[[], Any] | None = None,
     evaluation_judge_client_factory: Callable[[], Any] | None = None,
@@ -74,6 +76,7 @@ def create_app(
         settings_snapshot=settings_snapshot,
         authorize_collection=authorize_collection,
         authorize_collection_read=authorize_collection_read,
+        allowed_data_scopes=allowed_data_scopes,
         delete_document=delete_document,
         maximum_upload_bytes=maximum_upload_bytes,
         resolve_metadata_schema=resolve_metadata_schema,
@@ -81,7 +84,11 @@ def create_app(
     api.state.workspace_collection_id = workspace_collection_id
 
     @api.get("/workspace")
-    def get_workspace() -> dict[str, str]:
+    def get_workspace(authorization: str | None = Header(default=None)) -> dict[str, str]:
+        if local_auth is not None and local_auth.authenticate(authorization) is None:
+            raise HTTPException(status_code=401, detail="Sign in is required")
+        if local_auth is None and not (authorize_collection_read or authorize_collection)(workspace_collection_id, authorization):
+            raise HTTPException(status_code=401, detail="Sign in is required")
         return {"collection_id": workspace_collection_id}
 
     if retrieval_runtime is not None:
@@ -100,6 +107,7 @@ def create_app(
             retrieval_runtime,
             resolve_retrieval_context,
             conversation_connection_factory=configuration_connection_factory,
+            upload_directory=upload_directory,
         )
     if authorize_configuration is not None:
         if configuration_connection_factory is None:
@@ -121,11 +129,16 @@ def create_app(
                 api,
                 connection_factory=configuration_connection_factory,
                 authenticate=local_auth.authenticate,
+                delete_workspace=delete_workspace,
             )
             attach_custom_tool_routes(
                 api,
                 connection_factory=configuration_connection_factory,
                 authenticate=local_auth.authenticate,
+                resolve_scope=(
+                    lambda authorization, collection_id, data_scope:
+                    resolve_retrieval_context(authorization, collection_id, data_scope)[0]
+                ) if resolve_retrieval_context is not None else None,
             )
             attach_conversation_routes(
                 api,

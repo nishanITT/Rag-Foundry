@@ -8,7 +8,7 @@ from typing import Any
 from app.retrieval.domain_knowledge import validate_domain_knowledge
 
 
-def collect_workspace_context(connection: Any, collection_id: str, *, max_sections: int = 18) -> dict[str, Any]:
+def collect_workspace_context(connection: Any, collection_id: str, *, data_scopes: tuple[str, ...] = ("shared",), max_sections: int = 18) -> dict[str, Any]:
     """Read a bounded snapshot of published documents, tables, narrative samples, and graph schema."""
     documents: list[dict[str, Any]] = []
     tables: list[dict[str, Any]] = []
@@ -20,9 +20,9 @@ def collect_workspace_context(connection: Any, collection_id: str, *, max_sectio
             "SELECT d.document_id::text, j.original_filename "
             "FROM ingestion_documents d "
             "JOIN ingestion_jobs j ON j.job_id = d.active_job_id AND j.status = 'published' "
-            "WHERE d.collection_id = %s "
+            "WHERE d.collection_id = %s AND d.data_scope = ANY(%s) "
             "ORDER BY j.original_filename",
-            (collection_id,),
+            (collection_id, list(data_scopes)),
         )
         for doc_id, filename in cursor.fetchall():
             documents.append({"document_id": str(doc_id), "filename": str(filename)})
@@ -33,9 +33,9 @@ def collect_workspace_context(connection: Any, collection_id: str, *, max_sectio
             "JOIN ingestion_documents d ON d.collection_id = c.collection_id "
             "AND d.document_id::text = c.document_id AND d.active_revision_id::text = c.revision_id "
             "JOIN ingestion_jobs j ON j.job_id = d.active_job_id AND j.status = 'published' "
-            "WHERE c.collection_id = %s AND c.row_count > 0 "
+            "WHERE c.collection_id = %s AND d.data_scope = ANY(%s) AND c.row_count > 0 "
             "ORDER BY c.origin = 'worksheet' DESC, c.row_count DESC, c.title LIMIT 12",
-            (collection_id,),
+            (collection_id, list(data_scopes)),
         )
         for filename, title, row_count, metadata, desc in cursor.fetchall():
             cols = []
@@ -57,26 +57,23 @@ def collect_workspace_context(connection: Any, collection_id: str, *, max_sectio
             "JOIN ingestion_documents d ON d.collection_id = s.collection_id "
             "AND d.document_id::text = s.document_id AND d.active_revision_id::text = s.revision_id "
             "JOIN ingestion_jobs j ON j.job_id = d.active_job_id AND j.status = 'published' "
-            "WHERE s.collection_id = %s AND length(trim(s.text)) >= 60 "
+            "WHERE s.collection_id = %s AND d.data_scope = ANY(%s) AND length(trim(s.text)) >= 60 "
             "ORDER BY s.section_id LIMIT %s",
-            (collection_id, max_sections),
+            (collection_id, list(data_scopes), max_sections),
         )
         for filename, snippet in cursor.fetchall():
             excerpts.append({"filename": str(filename), "excerpt": str(snippet).strip()})
 
-        try:
-            cursor.execute(
-                "SELECT schema_data FROM workspace_graph_schemas WHERE collection_id = %s",
-                (collection_id,),
-            )
-            row = cursor.fetchone()
-            if row and isinstance(row[0], dict):
-                graph_schema = {
-                    "entity_types": row[0].get("entity_types") or [],
-                    "relation_types": row[0].get("relation_types") or [],
-                }
-        except Exception:
-            graph_schema = None
+        cursor.execute(
+            "SELECT graph_schema FROM workspace_graph_schemas WHERE collection_id = %s",
+            (collection_id,),
+        )
+        row = cursor.fetchone()
+        if row and isinstance(row[0], dict):
+            graph_schema = {
+                "entity_types": row[0].get("entity_types") or [],
+                "relation_types": row[0].get("relation_types") or [],
+            }
 
     return {
         "collection_id": collection_id,

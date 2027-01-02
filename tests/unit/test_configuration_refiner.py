@@ -73,3 +73,23 @@ def test_refine_configuration_with_llm_updates_prompts_tools_and_domain_terms():
     assert result["source_summary"]["documents_checked"] == 1
     assert result["source_summary"]["tables_checked"] == 1
     assert result["source_summary"]["domain_terms_count"] == 2
+
+
+def test_graph_schema_lookup_failure_is_reported():
+    from unittest.mock import MagicMock
+
+    import pytest
+
+    from app.services.configuration_refiner import collect_workspace_context
+
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = []
+
+    def execute(query, parameters):
+        if "workspace_graph_schemas" in query:
+            raise RuntimeError("Graph schema lookup failed")
+
+    cursor.execute.side_effect = execute
+    with pytest.raises(RuntimeError, match="Graph schema lookup failed"):
+        collect_workspace_context(connection, "workspace")

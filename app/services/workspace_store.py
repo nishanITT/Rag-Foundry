@@ -50,7 +50,7 @@ def get_workspace(connection: Any, collection_id: str) -> dict[str, Any] | None:
 def workspace_exists(connection: Any, collection_id: str) -> bool:
     with connection.cursor() as cursor:
         cursor.execute(
-            "SELECT 1 FROM workspaces WHERE collection_id = %s",
+            "SELECT 1 FROM workspaces WHERE collection_id = %s AND NOT deleting",
             (collection_id,),
         )
         return cursor.fetchone() is not None

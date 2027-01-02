@@ -127,3 +127,42 @@ def test_retrieval_endpoint_discards_answer_when_scope_changes_during_request():
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Retrieval access changed during the request"
+
+
+def test_history_failure_stops_both_answer_routes():
+    def unavailable():
+        raise RuntimeError("private database detail")
+
+    app = FastAPI()
+    runtime = Runtime()
+    attach_retrieval_route(app, runtime, lambda *_: (RequestScope("p", "w", ()), configuration()), unavailable)
+    client = TestClient(app)
+    for path in ("/retrieval/answer", "/retrieval/answer/stream"):
+        response = client.post(path, json={"collection_id": "w", "question": "Details?", "conversation_id": "thread"})
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Conversation history is unavailable"}
+    assert not runtime.calls
+
+
+def test_file_serving_enforces_configured_root_and_document_access(tmp_path):
+    from unittest.mock import MagicMock
+
+    root = tmp_path / "custom"
+    root.mkdir()
+    source = root / "report.pdf"
+    source.write_bytes(b"sample")
+    scope = RequestScope("p", "w", (RevisionScope("w", "report", "rev", "shared"),))
+    runtime = Runtime()
+    factory = runtime._postgres_connection_factory = MagicMock()
+    cursor = factory.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = (str(source), source.name)
+    app = FastAPI()
+    attach_retrieval_route(app, runtime, lambda *_: (scope, configuration()), upload_directory=root)
+    client = TestClient(app)
+    url = "/retrieval/documents/report/file?collection_id=w"
+    assert client.get(url).content == b"sample"
+    assert client.get(url.replace("report", "private")).status_code == 403
+    cursor.fetchone.return_value = (str(tmp_path / "outside.pdf"), source.name)
+    assert client.get(url).status_code == 403
+    cursor.fetchone.return_value = (str(root / "missing.pdf"), source.name)
+    assert client.get(url).status_code == 404
