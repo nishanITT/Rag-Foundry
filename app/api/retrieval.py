@@ -262,8 +262,8 @@ def attach_retrieval_route(app: FastAPI, runtime: RetrievalRuntime,
                 if result.get("citation_sources"):
                     event_payload["citation_sources"] = result["citation_sources"]
                 events.put(event_payload)
-            except Exception as exc:
-                print(f"[retrieval/stream] error: {type(exc).__name__}: {exc}", flush=True)
+            except Exception as error:
+                logger.error("Streaming retrieval failed", extra={"error_type": type(error).__name__})
                 events.put({"type": "error", "detail": "Retrieval is temporarily unavailable"})
             finally:
                 events.put(None)
